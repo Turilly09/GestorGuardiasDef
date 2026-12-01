@@ -1,11 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { collection, onSnapshot, addDoc, updateDoc, doc, deleteDoc, setDoc, query, orderBy, getDoc } from 'firebase/firestore';
 import { GoogleAuthProvider, signInWithPopup, onAuthStateChanged, signOut, User } from 'firebase/auth';
 import { db, auth } from '../lib/firebase';
 import { Teacher, TurnConfig, Guardia, Group, EducationLevel } from '../types';
 import { Button } from './ui/Button';
 import { Input } from './ui/Input';
-import { UserPlus, Clock, Download, Archive, ArchiveRestore, Edit2, Check, X, AlertTriangle, LogOut, Calendar, Zap } from 'lucide-react';
+import { UserPlus, Clock, Download, Archive, ArchiveRestore, Edit2, Check, X, AlertTriangle, LogOut, Calendar, Zap, PlusCircle, ClipboardPlus } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { format, parseISO } from 'date-fns';
@@ -51,6 +51,17 @@ export function AdminPanel() {
   const [subjectsInput, setSubjectsInput] = useState('');
   const [bulkTeachersInput, setBulkTeachersInput] = useState('');
   const [autoAssignEnabled, setAutoAssignEnabled] = useState<boolean>(false);
+
+  // State for adding uncounted/extra guardias manually
+  const extraSectionRef = useRef<HTMLDivElement>(null);
+  const [extraTeacherId, setExtraTeacherId] = useState('');
+  const [extraPeriod, setExtraPeriod] = useState<number>(1);
+  const [extraQuantity, setExtraQuantity] = useState<number>(1);
+  const [extraLevel, setExtraLevel] = useState<EducationLevel>('Sin clasificar');
+  const [extraDateStr, setExtraDateStr] = useState<string>(format(new Date(), 'yyyy-MM-dd'));
+  const [extraAbsentTeacherId, setExtraAbsentTeacherId] = useState<string>('');
+  const [extraNotes, setExtraNotes] = useState<string>('');
+  const [isSavingExtra, setIsSavingExtra] = useState<boolean>(false);
 
   useEffect(() => {
     // Only subscribe to collections if authenticated, else we might get permission errors
@@ -391,6 +402,74 @@ export function AdminPanel() {
     }
   };
 
+  const handleSelectExtraTeacher = (teacherId: string) => {
+    setExtraTeacherId(teacherId);
+    const teacher = teachers.find(t => t.id === teacherId);
+    if (teacher?.availability && teacher.availability.length > 0) {
+      const sortedPeriods = [...teacher.availability]
+        .map(a => Number(a.period))
+        .sort((a, b) => a - b);
+      setExtraPeriod(sortedPeriods[0]);
+    }
+  };
+
+  const jumpToAddExtra = (teacher?: Teacher) => {
+    if (teacher?.id) {
+      handleSelectExtraTeacher(teacher.id);
+    }
+    extraSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const addExtraGuardias = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!extraTeacherId) {
+      setAlertDialog({ isOpen: true, message: "Selecciona el docente al que deseas añadir la guardia." });
+      return;
+    }
+    const qty = Math.max(1, Math.min(20, Number(extraQuantity) || 1));
+    const periodNum = Number(extraPeriod);
+    if (!periodNum || periodNum < 1 || periodNum > 12) {
+      setAlertDialog({ isOpen: true, message: "Selecciona un turno válido (1 al 12)." });
+      return;
+    }
+
+    setIsSavingExtra(true);
+    try {
+      const baseTimestamp = Date.now();
+      const noteText = extraNotes.trim() || 'Guardia no contabilizada añadida por Administración';
+      for (let i = 0; i < qty; i++) {
+        await addDoc(collection(db, 'guardias'), {
+          absentTeacherId: extraAbsentTeacherId || 'ajuste-manual',
+          substituteTeacherId: extraTeacherId,
+          dateStr: extraDateStr || format(new Date(), 'yyyy-MM-dd'),
+          period: periodNum,
+          group: 'Guardia no contabilizada',
+          level: extraLevel,
+          subject: 'Ajuste manual',
+          task: noteText,
+          status: 'assigned',
+          assignedBy: 'manual',
+          isExtra: true,
+          createdAt: baseTimestamp + i,
+        });
+      }
+
+      const teacherName = teachers.find(t => t.id === extraTeacherId)?.name || 'el docente';
+      setExtraQuantity(1);
+      setExtraNotes('');
+      setExtraAbsentTeacherId('');
+      setAlertDialog({
+        isOpen: true,
+        message: `Se ${qty === 1 ? 'ha añadido 1 guardia no contabilizada' : `han añadido ${qty} guardias no contabilizadas`} a ${teacherName} en el Turno ${periodNum}.`,
+      });
+    } catch (err) {
+      console.error("Error adding extra guardias:", err);
+      setAlertDialog({ isOpen: true, message: "Error al guardar las guardias no contabilizadas." });
+    } finally {
+      setIsSavingExtra(false);
+    }
+  };
+
   const days = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'];
   const periods = [1, 2, 3, 4, 5, 6];
 
@@ -567,11 +646,13 @@ export function AdminPanel() {
         levelCounts['Sin clasificar']++;
       }
 
-      const grp = g.group || 'Sin especificar';
-      if (!groupCounts[grp]) {
-        groupCounts[grp] = { count: 0, level: g.level || '---' };
+      if (!g.isExtra) {
+        const grp = g.group || 'Sin especificar';
+        if (!groupCounts[grp]) {
+          groupCounts[grp] = { count: 0, level: g.level || '---' };
+        }
+        groupCounts[grp].count++;
       }
-      groupCounts[grp].count++;
     });
 
     const levelBody = [[
@@ -700,7 +781,9 @@ export function AdminPanel() {
       const groupGuardias = guardiasByMonth[month];
       
       const tableData = groupGuardias.map(g => {
-        const absent = teachers.find(t => t.id === g.absentTeacherId)?.name || 'Desconocido';
+        const absent = g.absentTeacherId === 'ajuste-manual'
+          ? 'Ajuste manual (Extra)'
+          : (teachers.find(t => t.id === g.absentTeacherId)?.name || 'Desconocido');
         const substitute = g.substituteTeacherId === 'aula-libre' 
           ? 'Aula libre' 
           : g.substituteTeacherId === 'guardia-biblioteca' 
@@ -713,7 +796,7 @@ export function AdminPanel() {
           g.group,
           absent,
           substitute,
-          g.status === 'pending' ? 'Pendiente' : 'Cubierta'
+          g.status === 'pending' ? 'Pendiente' : (g.isExtra ? 'Cubierta (Extra)' : 'Cubierta')
         ];
       });
 
@@ -741,7 +824,11 @@ export function AdminPanel() {
             <h2 className="text-xl font-bold text-slate-900">Panel de Administración</h2>
             {currentUser && <p className="text-sm text-slate-500">Sesión iniciada como: <span className="font-medium text-slate-700">{currentUser.email}</span></p>}
           </div>
-          <div className="flex gap-2 w-full sm:w-auto">
+          <div className="flex flex-wrap gap-2 w-full sm:w-auto">
+            <Button onClick={() => jumpToAddExtra()} variant="secondary" className="flex items-center gap-2 flex-1 sm:flex-none justify-center">
+              <ClipboardPlus className="w-4 h-4 text-indigo-600" />
+              <span>Guardias Extra</span>
+            </Button>
             <Button onClick={exportToPDF} variant="secondary" className="flex items-center gap-2 flex-1 sm:flex-none justify-center">
               <Download className="w-4 h-4" />
               <span>Exportar PDF</span>
@@ -972,6 +1059,205 @@ export function AdminPanel() {
         </div>
       </div>
 
+      <div ref={extraSectionRef} className="bg-white p-6 rounded-xl shadow-sm border border-slate-200 scroll-mt-24">
+        <h2 className="text-lg font-semibold text-slate-900 mb-2 flex items-center gap-2">
+          <ClipboardPlus className="h-5 w-5 text-indigo-600" />
+          Añadir Guardias No Contabilizadas (Ajuste Manual)
+        </h2>
+        <p className="text-sm text-slate-500 mb-5">
+          Registra guardias realizadas por docentes que no figuraban en el sistema. Se sumarán automáticamente al Balance de Guardias del turno seleccionado, a la asignación automática equitativa, al listado de docentes y al informe PDF (sin aparecer como pendientes en el tablón diario).
+        </p>
+
+        {(() => {
+          const sortedActiveTeachers = [...teachers]
+            .filter(t => t.active !== false)
+            .sort((a, b) => a.name.localeCompare(b.name));
+          const selectedExtraTeacher = teachers.find(t => t.id === extraTeacherId);
+          const currentCountInPeriod = extraTeacherId
+            ? guardias.filter(g => g.status === 'assigned' && g.substituteTeacherId === extraTeacherId && Number(g.period) === Number(extraPeriod)).length
+            : 0;
+          const extraGuardiasList = guardias.filter(g => g.isExtra);
+
+          return (
+            <div className="space-y-6">
+              <form onSubmit={addExtraGuardias} className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div className="sm:col-span-2 lg:col-span-1">
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Docente que realizó la guardia *</label>
+                    <select
+                      value={extraTeacherId}
+                      onChange={e => handleSelectExtraTeacher(e.target.value)}
+                      required
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                    >
+                      <option value="">Seleccionar docente...</option>
+                      {sortedActiveTeachers.map(t => (
+                        <option key={t.id} value={t.id}>{t.name}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Turno a contabilizar *</label>
+                    <select
+                      value={extraPeriod}
+                      onChange={e => setExtraPeriod(Number(e.target.value))}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                    >
+                      {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(p => {
+                        const matchingAvails = (selectedExtraTeacher?.availability || []).filter(a => Number(a.period) === p);
+                        const scheduleHint = matchingAvails.length > 0
+                          ? ` — ${matchingAvails.map(a => `${days[Number(a.dayOfWeek) - 1]?.slice(0, 3) || ''}${a.type === 'biblioteca' ? ' 📚' : ''}`).join(', ')}`
+                          : '';
+                        return (
+                          <option key={p} value={p}>
+                            Turno {p}{scheduleHint}
+                          </option>
+                        );
+                      })}
+                    </select>
+                    {selectedExtraTeacher && (
+                      <p className="text-[11px] text-indigo-700 mt-1 font-medium">
+                        Actual en Turno {extraPeriod}: {currentCountInPeriod} guardia{currentCountInPeriod !== 1 ? 's' : ''}
+                      </p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Cantidad *</label>
+                    <Input
+                      type="number"
+                      min={1}
+                      max={20}
+                      value={extraQuantity}
+                      onChange={e => setExtraQuantity(Math.max(1, Math.min(20, Number(e.target.value) || 1)))}
+                      className="bg-white"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Fecha</label>
+                    <Input
+                      type="date"
+                      value={extraDateStr}
+                      onChange={e => setExtraDateStr(e.target.value)}
+                      className="bg-white"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Etapa Educativa (opcional)</label>
+                    <select
+                      value={extraLevel}
+                      onChange={e => setExtraLevel(e.target.value as EducationLevel)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                    >
+                      <option value="Sin clasificar">Sin clasificar</option>
+                      <option value="ESO">ESO</option>
+                      <option value="Bachillerato">Bachillerato</option>
+                      <option value="FP Básica">FP Básica</option>
+                      <option value="FP Media">FP Media</option>
+                      <option value="FP Superior">FP Superior</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Docente ausente (opcional)</label>
+                    <select
+                      value={extraAbsentTeacherId}
+                      onChange={e => setExtraAbsentTeacherId(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                    >
+                      <option value="">No especificado (Ajuste manual)</option>
+                      {sortedActiveTeachers.map(t => (
+                        <option key={t.id} value={t.id}>{t.name}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Observación / Motivo (opcional)</label>
+                    <Input
+                      value={extraNotes}
+                      onChange={e => setExtraNotes(e.target.value)}
+                      placeholder="Ej: Guardia sin registro previo..."
+                      className="bg-white"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex justify-end pt-1">
+                  <Button type="submit" disabled={isSavingExtra || !extraTeacherId} className="flex items-center gap-2">
+                    <PlusCircle className="w-4 h-4" />
+                    <span>{isSavingExtra ? 'Guardando...' : `Añadir ${extraQuantity > 1 ? `${extraQuantity} guardias` : 'guardia'}`}</span>
+                  </Button>
+                </div>
+              </form>
+
+              <div>
+                <h3 className="text-sm font-semibold text-slate-800 mb-2 flex items-center justify-between">
+                  <span>Guardias no contabilizadas registradas ({extraGuardiasList.length})</span>
+                </h3>
+                <div className="overflow-x-auto max-h-60 overflow-y-auto rounded-lg border border-slate-200">
+                  <table className="w-full text-left text-sm text-slate-600">
+                    <thead className="bg-slate-50 text-slate-700 font-medium sticky top-0 z-10">
+                      <tr>
+                        <th className="px-4 py-2.5 border-b border-slate-200">Fecha</th>
+                        <th className="px-4 py-2.5 border-b border-slate-200">Docente</th>
+                        <th className="px-4 py-2.5 border-b border-slate-200">Turno</th>
+                        <th className="px-4 py-2.5 border-b border-slate-200">Etapa</th>
+                        <th className="px-4 py-2.5 border-b border-slate-200">Motivo / Ausente</th>
+                        <th className="px-4 py-2.5 border-b border-slate-200 w-16 text-center">Borrar</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {extraGuardiasList.map(g => {
+                        const subName = teachers.find(t => t.id === g.substituteTeacherId)?.name || 'Desconocido';
+                        const absentName = g.absentTeacherId && g.absentTeacherId !== 'ajuste-manual'
+                          ? teachers.find(t => t.id === g.absentTeacherId)?.name
+                          : null;
+                        const dateStrFormat = format(parseISO(g.dateStr), 'dd/MM/yyyy');
+
+                        return (
+                          <tr key={g.id} className="hover:bg-slate-50 transition-colors">
+                            <td className="px-4 py-2.5 font-medium text-slate-700 whitespace-nowrap">{dateStrFormat}</td>
+                            <td className="px-4 py-2.5 font-medium text-slate-900">{subName}</td>
+                            <td className="px-4 py-2.5 whitespace-nowrap">
+                              <span className="inline-flex items-center px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 text-xs font-semibold">
+                                Turno {g.period}
+                              </span>
+                            </td>
+                            <td className="px-4 py-2.5 text-slate-500 whitespace-nowrap">{g.level || 'Sin clasificar'}</td>
+                            <td className="px-4 py-2.5 text-slate-500 text-xs">
+                              {absentName && <span className="font-medium text-slate-700">Ausente: {absentName} · </span>}
+                              {g.task}
+                            </td>
+                            <td className="px-4 py-2.5 text-center">
+                              <button onClick={() => deleteGuardia(g.id!)} className="text-slate-400 hover:text-red-600 p-1 rounded-md hover:bg-red-50 transition-colors" title="Eliminar ajuste">
+                                <X className="h-4 w-4 mx-auto" />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                      {extraGuardiasList.length === 0 && (
+                        <tr>
+                          <td colSpan={6} className="px-4 py-5 text-center text-slate-400 text-xs">
+                            No se ha añadido ninguna guardia no contabilizada manualmente.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+      </div>
+
       <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
         <h2 className="text-lg font-semibold text-slate-900 mb-4 flex items-center gap-2">
           <Calendar className="h-5 w-5 text-indigo-600" />
@@ -991,7 +1277,9 @@ export function AdminPanel() {
             </thead>
             <tbody className="divide-y divide-slate-100">
               {guardias.slice(0, 50).map(g => {
-                const absent = teachers.find(t => t.id === g.absentTeacherId)?.name || 'Desconocido';
+                const absent = g.absentTeacherId === 'ajuste-manual'
+                  ? 'No registrado (Ajuste)'
+                  : (teachers.find(t => t.id === g.absentTeacherId)?.name || 'Desconocido');
                 const substitute = g.substituteTeacherId === 'aula-libre' ? 'Aula libre' : g.substituteTeacherId === 'guardia-biblioteca' ? 'Guardia de Biblioteca' : (teachers.find(t => t.id === g.substituteTeacherId)?.name || (g.status === 'pending' ? 'Pendiente' : 'Desconocido'));
                 const dateStrFormat = format(parseISO(g.dateStr), 'dd/MM/yyyy');
                 
@@ -999,7 +1287,14 @@ export function AdminPanel() {
                   <tr key={g.id} className="hover:bg-slate-50 transition-colors">
                     <td className="px-4 py-3 font-medium text-slate-700">{dateStrFormat}</td>
                     <td className="px-4 py-3 text-slate-500">{g.period}</td>
-                    <td className="px-4 py-3 text-slate-900">{absent}</td>
+                    <td className="px-4 py-3 text-slate-900">
+                      <span>{absent}</span>
+                      {g.isExtra && (
+                        <span className="ml-2 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-100 text-amber-800">
+                          Extra
+                        </span>
+                      )}
+                    </td>
                     <td className="px-4 py-3 text-slate-500">{substitute}</td>
                     <td className="px-4 py-3 text-center">
                       <button onClick={() => deleteGuardia(g.id!)} className="text-slate-400 hover:text-red-600 p-1.5 rounded-md hover:bg-red-50 transition-colors" title="Borrar guardia">
@@ -1032,7 +1327,7 @@ export function AdminPanel() {
                 <th className="px-4 py-4 border-b border-slate-200 w-32 text-center">Turno</th>
                 <th className="px-6 py-4 border-b border-slate-200">Horas Asignadas</th>
                 <th className="px-6 py-4 border-b border-slate-200 text-center" colSpan={5}>Guardias Cubiertas</th>
-                <th className="px-6 py-4 border-b border-slate-200 w-16 text-center">Acción</th>
+                <th className="px-4 py-4 border-b border-slate-200 w-24 text-center">Acción</th>
               </tr>
               <tr className="text-xs">
                 <th className="px-6 py-2 border-b border-slate-200"></th>
@@ -1043,13 +1338,14 @@ export function AdminPanel() {
                 <th className="px-4 py-2 border-b border-slate-200 text-center bg-slate-100/50">Bach.</th>
                 <th className="px-4 py-2 border-b border-slate-200 text-center bg-slate-100/50">FP Básica</th>
                 <th className="px-4 py-2 border-b border-slate-200 text-center bg-slate-100/50">FP (M/S)</th>
-                <th className="px-6 py-2 border-b border-slate-200"></th>
+                <th className="px-4 py-2 border-b border-slate-200"></th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
               {teachers.map(teacher => {
                 const completed = guardias.filter(g => g.status === 'assigned' && g.substituteTeacherId === teacher.id);
                 const total = completed.length;
+                const extraCount = completed.filter(g => g.isExtra).length;
                 const esoCount = completed.filter(g => g.level === 'ESO').length;
                 const bachCount = completed.filter(g => g.level === 'Bachillerato').length;
                 const fpBasicaCount = completed.filter(g => g.level === 'FP Básica').length;
@@ -1145,7 +1441,14 @@ export function AdminPanel() {
                     </div>
                   </td>
                   <td className="px-4 py-4 text-center">
-                    <span className="font-bold text-slate-800 text-base">{total > 0 ? total : '-'}</span>
+                    <div className="flex flex-col items-center">
+                      <span className="font-bold text-slate-800 text-base">{total > 0 ? total : '-'}</span>
+                      {extraCount > 0 && (
+                        <span className="text-[10px] font-medium text-indigo-600" title={`${extraCount} añadida${extraCount !== 1 ? 's' : ''} manualmente`}>
+                          +{extraCount} extra
+                        </span>
+                      )}
+                    </div>
                   </td>
                   <td className="px-4 py-4 text-center text-slate-600">
                     {esoCount > 0 ? esoCount : '-'}
@@ -1159,10 +1462,21 @@ export function AdminPanel() {
                   <td className="px-4 py-4 text-center text-slate-600">
                     {fpOtherCount > 0 ? fpOtherCount : '-'}
                   </td>
-                  <td className="px-6 py-4 text-center">
-                    <button onClick={() => toggleTeacherStatus(teacher)} className={`${teacher.active !== false ? 'text-orange-500 hover:text-orange-700 hover:bg-orange-50' : 'text-emerald-500 hover:text-emerald-700 hover:bg-emerald-50'} p-2 rounded-md transition-colors`} title={teacher.active !== false ? "Dar de baja" : "Reactivar"}>
-                      {teacher.active !== false ? <Archive className="h-4 w-4" /> : <ArchiveRestore className="h-4 w-4" />}
-                    </button>
+                  <td className="px-4 py-4 text-center">
+                    <div className="flex items-center justify-center gap-1">
+                      {teacher.active !== false && (
+                        <button
+                          onClick={() => jumpToAddExtra(teacher)}
+                          className="text-indigo-500 hover:text-indigo-700 hover:bg-indigo-50 p-2 rounded-md transition-colors"
+                          title="Añadir guardia no contabilizada"
+                        >
+                          <PlusCircle className="h-4 w-4" />
+                        </button>
+                      )}
+                      <button onClick={() => toggleTeacherStatus(teacher)} className={`${teacher.active !== false ? 'text-orange-500 hover:text-orange-700 hover:bg-orange-50' : 'text-emerald-500 hover:text-emerald-700 hover:bg-emerald-50'} p-2 rounded-md transition-colors`} title={teacher.active !== false ? "Dar de baja" : "Reactivar"}>
+                        {teacher.active !== false ? <Archive className="h-4 w-4" /> : <ArchiveRestore className="h-4 w-4" />}
+                      </button>
+                    </div>
                   </td>
                 </tr>
                 );

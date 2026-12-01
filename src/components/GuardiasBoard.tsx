@@ -73,6 +73,7 @@ export function GuardiasBoard() {
   const pendingTodayCount = guardias.filter(g => g.dateStr === todayStr && g.status === 'pending').length;
 
   const filteredGuardias = guardias.filter(g => {
+    if (g.isExtra) return false;
     const guardiaDate = parseISO(g.dateStr);
     if (viewFilter === 'current') {
       return g.dateStr === todayStr && Number(g.period) === Number(currentPeriod);
@@ -151,7 +152,7 @@ export function GuardiasBoard() {
     1: 'Lunes', 2: 'Martes', 3: 'Miércoles', 4: 'Jueves', 5: 'Viernes'
   };
 
-  const statsGroups: { day: number, period: number, teachers: (Teacher & { count: number, esoCount: number, bachCount: number, fpBasicaCount: number, fpOtherCount: number, isBiblio?: boolean })[] }[] = [];
+  const statsGroups: { day: number, period: number, teachers: (Teacher & { count: number, extraCount: number, esoCount: number, bachCount: number, fpBasicaCount: number, fpOtherCount: number, isBiblio?: boolean })[] }[] = [];
   const daysToInclude = viewFilter === 'week' ? [1, 2, 3, 4, 5] : [todayDayOfWeek];
   
   daysToInclude.forEach(d => {
@@ -170,11 +171,12 @@ export function GuardiasBoard() {
            const isBiblio = avail?.type === 'biblioteca';
            const completed = guardias.filter(g => g.status === 'assigned' && g.substituteTeacherId === t.id && Number(g.period) === Number(p));
            const count = completed.length;
+           const extraCount = completed.filter(g => g.isExtra).length;
            const esoCount = completed.filter(g => g.level === 'ESO').length;
            const bachCount = completed.filter(g => g.level === 'Bachillerato').length;
            const fpBasicaCount = completed.filter(g => g.level === 'FP Básica').length;
            const fpOtherCount = completed.filter(g => g.level === 'FP Media' || g.level === 'FP Superior').length;
-           return { ...t, count, esoCount, bachCount, fpBasicaCount, fpOtherCount, isBiblio };
+           return { ...t, count, extraCount, esoCount, bachCount, fpBasicaCount, fpOtherCount, isBiblio };
         }).sort((a, b) => a.count - b.count); // Ascending: less guardias first
         
         statsGroups.push({ day: d, period: p, teachers: teachersWithStats });
@@ -474,7 +476,10 @@ export function GuardiasBoard() {
                                        {t.name} {(t as any).isBiblio ? "📚" : ""}
                                     </td>
                                     <td className="px-2 py-2 text-center">
-                                      <span className="inline-flex items-center justify-center bg-indigo-50 text-indigo-700 px-1.5 py-0.5 rounded text-[10px] font-bold min-w-[20px] border border-indigo-100">
+                                      <span
+                                        className="inline-flex items-center justify-center bg-indigo-50 text-indigo-700 px-1.5 py-0.5 rounded text-[10px] font-bold min-w-[20px] border border-indigo-100"
+                                        title={t.extraCount > 0 ? `Incluye ${t.extraCount} guardia${t.extraCount !== 1 ? 's' : ''} añadida${t.extraCount !== 1 ? 's' : ''} manualmente` : undefined}
+                                      >
                                         {t.count}
                                       </span>
                                     </td>

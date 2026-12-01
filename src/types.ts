@@ -33,6 +33,7 @@ export interface Guardia {
   task: string;
   status: 'pending' | 'assigned';
   assignedBy?: 'auto' | 'manual';
+  isExtra?: boolean;
   createdAt: number;
   contactEmail?: string;
 }
