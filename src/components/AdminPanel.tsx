@@ -10,6 +10,7 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { format, parseISO } from 'date-fns';
 import { es } from 'date-fns/locale';
+import { getDayOfWeekFromDateStr, getMostRecentDateForWeekday } from '../lib/utils';
 
 const defaultTurns: TurnConfig[] = [
   { period: 1, startTime: '08:00', endTime: '08:55' },
@@ -406,10 +407,15 @@ export function AdminPanel() {
     setExtraTeacherId(teacherId);
     const teacher = teachers.find(t => t.id === teacherId);
     if (teacher?.availability && teacher.availability.length > 0) {
-      const sortedPeriods = [...teacher.availability]
-        .map(a => Number(a.period))
-        .sort((a, b) => a - b);
-      setExtraPeriod(sortedPeriods[0]);
+      const sortedSlots = [...teacher.availability].sort((a, b) => {
+        if (Number(a.dayOfWeek) !== Number(b.dayOfWeek)) {
+          return Number(a.dayOfWeek) - Number(b.dayOfWeek);
+        }
+        return Number(a.period) - Number(b.period);
+      });
+      const firstSlot = sortedSlots[0];
+      setExtraPeriod(Number(firstSlot.period));
+      setExtraDateStr(getMostRecentDateForWeekday(Number(firstSlot.dayOfWeek)));
     }
   };
 
@@ -455,12 +461,14 @@ export function AdminPanel() {
       }
 
       const teacherName = teachers.find(t => t.id === extraTeacherId)?.name || 'el docente';
+      const savedDayNum = getDayOfWeekFromDateStr(extraDateStr || format(new Date(), 'yyyy-MM-dd'));
+      const savedDayLabel = savedDayNum >= 1 && savedDayNum <= 5 ? days[savedDayNum - 1] : '';
       setExtraQuantity(1);
       setExtraNotes('');
       setExtraAbsentTeacherId('');
       setAlertDialog({
         isOpen: true,
-        message: `Se ${qty === 1 ? 'ha añadido 1 guardia no contabilizada' : `han añadido ${qty} guardias no contabilizadas`} a ${teacherName} en el Turno ${periodNum}.`,
+        message: `Se ${qty === 1 ? 'ha añadido 1 guardia no contabilizada' : `han añadido ${qty} guardias no contabilizadas`} a ${teacherName} en ${savedDayLabel ? `${savedDayLabel} · ` : ''}Turno ${periodNum}.`,
       });
     } catch (err) {
       console.error("Error adding extra guardias:", err);
@@ -1073,14 +1081,69 @@ export function AdminPanel() {
             .filter(t => t.active !== false)
             .sort((a, b) => a.name.localeCompare(b.name));
           const selectedExtraTeacher = teachers.find(t => t.id === extraTeacherId);
-          const currentCountInPeriod = extraTeacherId
-            ? guardias.filter(g => g.status === 'assigned' && g.substituteTeacherId === extraTeacherId && Number(g.period) === Number(extraPeriod)).length
+          const extraDayOfWeek = getDayOfWeekFromDateStr(extraDateStr);
+          const allWeekdayNames: Record<number, string> = {
+            1: 'Lunes', 2: 'Martes', 3: 'Miércoles', 4: 'Jueves', 5: 'Viernes', 6: 'Sábado', 7: 'Domingo'
+          };
+          const extraDayName = allWeekdayNames[extraDayOfWeek] || '';
+          const currentCountInDayPeriod = extraTeacherId && extraDayOfWeek > 0
+            ? guardias.filter(
+                g =>
+                  g.status === 'assigned' &&
+                  g.substituteTeacherId === extraTeacherId &&
+                  Number(g.period) === Number(extraPeriod) &&
+                  getDayOfWeekFromDateStr(g.dateStr) === extraDayOfWeek
+              ).length
             : 0;
+          const sortedTeacherSlots = [...(selectedExtraTeacher?.availability || [])].sort((a, b) => {
+            if (Number(a.dayOfWeek) !== Number(b.dayOfWeek)) {
+              return Number(a.dayOfWeek) - Number(b.dayOfWeek);
+            }
+            return Number(a.period) - Number(b.period);
+          });
+          const matchesScheduledSlot = sortedTeacherSlots.some(
+            a => Number(a.dayOfWeek) === extraDayOfWeek && Number(a.period) === Number(extraPeriod)
+          );
           const extraGuardiasList = guardias.filter(g => g.isExtra);
 
           return (
             <div className="space-y-6">
               <form onSubmit={addExtraGuardias} className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-4">
+                {selectedExtraTeacher && sortedTeacherSlots.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2 pb-3 border-b border-slate-200/80">
+                    <span className="text-xs font-semibold text-slate-600">Sus guardias en horario:</span>
+                    {sortedTeacherSlots.map(slot => {
+                      const dNum = Number(slot.dayOfWeek);
+                      const pNum = Number(slot.period);
+                      const isSelected = extraDayOfWeek === dNum && Number(extraPeriod) === pNum;
+                      const slotCount = guardias.filter(
+                        g =>
+                          g.status === 'assigned' &&
+                          g.substituteTeacherId === selectedExtraTeacher.id &&
+                          Number(g.period) === pNum &&
+                          getDayOfWeekFromDateStr(g.dateStr) === dNum
+                      ).length;
+                      return (
+                        <button
+                          key={`${dNum}-${pNum}`}
+                          type="button"
+                          onClick={() => {
+                            setExtraPeriod(pNum);
+                            setExtraDateStr(getMostRecentDateForWeekday(dNum));
+                          }}
+                          className={`text-xs px-2.5 py-1 rounded-md border transition-colors font-medium ${
+                            isSelected
+                              ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                              : 'bg-white text-slate-700 border-slate-300 hover:border-indigo-400 hover:text-indigo-700'
+                          }`}
+                        >
+                          {allWeekdayNames[dNum]} · Turno {pNum} {slot.type === 'biblioteca' ? '📚 ' : ''}({slotCount})
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                   <div className="sm:col-span-2 lg:col-span-1">
                     <label className="block text-xs font-semibold text-slate-700 mb-1">Docente que realizó la guardia *</label>
@@ -1116,9 +1179,9 @@ export function AdminPanel() {
                         );
                       })}
                     </select>
-                    {selectedExtraTeacher && (
+                    {selectedExtraTeacher && extraDayName && (
                       <p className="text-[11px] text-indigo-700 mt-1 font-medium">
-                        Actual en Turno {extraPeriod}: {currentCountInPeriod} guardia{currentCountInPeriod !== 1 ? 's' : ''}
+                        Actual en {extraDayName} · Turno {extraPeriod}: {currentCountInDayPeriod} guardia{currentCountInDayPeriod !== 1 ? 's' : ''}
                       </p>
                     )}
                   </div>
@@ -1136,13 +1199,19 @@ export function AdminPanel() {
                   </div>
 
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">Fecha</label>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Fecha (define el día) *</label>
                     <Input
                       type="date"
                       value={extraDateStr}
                       onChange={e => setExtraDateStr(e.target.value)}
                       className="bg-white"
                     />
+                    {extraDayName && (
+                      <p className={`text-[11px] mt-1 font-medium ${selectedExtraTeacher && sortedTeacherSlots.length > 0 && !matchesScheduledSlot ? 'text-amber-600' : 'text-slate-500'}`}>
+                        Cuenta en: {extraDayName}
+                        {selectedExtraTeacher && sortedTeacherSlots.length > 0 && !matchesScheduledSlot && ' (fuera de su horario habitual)'}
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -1218,11 +1287,11 @@ export function AdminPanel() {
                         const absentName = g.absentTeacherId && g.absentTeacherId !== 'ajuste-manual'
                           ? teachers.find(t => t.id === g.absentTeacherId)?.name
                           : null;
-                        const dateStrFormat = format(parseISO(g.dateStr), 'dd/MM/yyyy');
+                        const dateStrFormat = format(parseISO(g.dateStr), 'EEE dd/MM/yyyy', { locale: es });
 
                         return (
                           <tr key={g.id} className="hover:bg-slate-50 transition-colors">
-                            <td className="px-4 py-2.5 font-medium text-slate-700 whitespace-nowrap">{dateStrFormat}</td>
+                            <td className="px-4 py-2.5 font-medium text-slate-700 whitespace-nowrap capitalize">{dateStrFormat}</td>
                             <td className="px-4 py-2.5 font-medium text-slate-900">{subName}</td>
                             <td className="px-4 py-2.5 whitespace-nowrap">
                               <span className="inline-flex items-center px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 text-xs font-semibold">
@@ -1417,6 +1486,9 @@ export function AdminPanel() {
                               const avail = (teacher.availability || []).find(a => Number(a.dayOfWeek) === dIdx + 1 && Number(a.period) === p);
                               const isActive = !!avail;
                               const isBiblio = avail?.type === 'biblioteca';
+                              const dayPeriodCount = completed.filter(
+                                g => Number(g.period) === p && getDayOfWeekFromDateStr(g.dateStr) === dIdx + 1
+                              ).length;
                               return (
                                 <button
                                   key={p}
@@ -1429,7 +1501,7 @@ export function AdminPanel() {
                                       ? 'bg-indigo-600 text-white shadow-sm'
                                       : 'bg-slate-100 text-slate-400 hover:bg-slate-200'
                                   } ${teacher.active === false ? 'cursor-not-allowed grayscale' : ''}`}
-                                  title={isBiblio ? `Turno ${p} (Guardia de Biblioteca)` : isActive ? `Turno ${p} (Guardia de Aula)` : `Turno ${p} (Sin guardia)`}
+                                  title={`${day} · Turno ${p} (${isBiblio ? 'Guardia de Biblioteca' : isActive ? 'Guardia de Aula' : 'Sin guardia'})${dayPeriodCount > 0 ? ` — ${dayPeriodCount} cubierta${dayPeriodCount !== 1 ? 's' : ''}` : ''}`}
                                 >
                                   {p > 6 ? p - 6 : p}
                                 </button>

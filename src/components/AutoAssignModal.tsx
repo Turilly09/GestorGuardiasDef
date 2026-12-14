@@ -214,7 +214,7 @@ export function AutoAssignModal({
                                 {item.substituteTeacher.name} {item.isBiblio && <span title="Docente en Guardia de Biblioteca">📚</span>}
                               </span>
                               <span className="block text-[10px] text-slate-400 mt-0.5">
-                                {item.periodCount} en este turno • {item.totalCount} totales
+                                {item.periodCount} en este día/turno • {item.totalCount} totales
                               </span>
                             </div>
                           </div>

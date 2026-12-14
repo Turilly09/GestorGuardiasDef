@@ -1,5 +1,6 @@
 import { Guardia, Teacher } from '../types';
 import { parseISO } from 'date-fns';
+import { getDayOfWeekFromDateStr } from './utils';
 
 export interface AutoAssignmentItem {
   guardia: Guardia;
@@ -33,7 +34,7 @@ export interface AutoAssignResult {
  * - Library guard teachers are assigned when there are more guardias than regular guard teachers.
  * - Sorts available candidates by:
  *    1. Regular vs Biblioteca guard (Regular first).
- *    2. Fewest guardias completed in this specific period (equidad de turno).
+ *    2. Fewest guardias completed in this specific day of week & period (equidad de día y turno).
  *    3. Fewest total guardias completed in the center (desempate global).
  *    4. Alphabetical tie-breaker.
  * - Detects deficits where there are more absences than available teachers (including library guard teachers).
@@ -99,7 +100,7 @@ export function calculateAutoAssignments(
         g => g.status === 'assigned' && g.substituteTeacherId === teacher.id
       );
       const periodCount = completedGuardias.filter(
-        g => Number(g.period) === Number(period)
+        g => Number(g.period) === Number(period) && getDayOfWeekFromDateStr(g.dateStr) === Number(adjustedDay)
       ).length;
       const totalCount = completedGuardias.filter(
         g => g.substituteTeacherId !== 'aula-libre' && g.substituteTeacherId !== 'guardia-biblioteca'

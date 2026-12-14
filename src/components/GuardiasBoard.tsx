@@ -7,6 +7,7 @@ import { format, parseISO, isSameWeek } from 'date-fns';
 import { es } from 'date-fns/locale';
 import { Users, CheckCircle2, Clock, ChevronDown, Zap } from 'lucide-react';
 import { AutoAssignModal } from './AutoAssignModal';
+import { getDayOfWeekFromDateStr } from '../lib/utils';
 
 export function GuardiasBoard() {
   const [teachers, setTeachers] = useState<Teacher[]>([]);
@@ -169,7 +170,13 @@ export function GuardiasBoard() {
         const teachersWithStats = availableTeachers.map(t => {
            const avail = (t.availability || []).find(a => Number(a.dayOfWeek) === Number(d) && Number(a.period) === Number(p));
            const isBiblio = avail?.type === 'biblioteca';
-           const completed = guardias.filter(g => g.status === 'assigned' && g.substituteTeacherId === t.id && Number(g.period) === Number(p));
+           const completed = guardias.filter(
+             g =>
+               g.status === 'assigned' &&
+               g.substituteTeacherId === t.id &&
+               Number(g.period) === Number(p) &&
+               getDayOfWeekFromDateStr(g.dateStr) === Number(d)
+           );
            const count = completed.length;
            const extraCount = completed.filter(g => g.isExtra).length;
            const esoCount = completed.filter(g => g.level === 'ESO').length;
